@@ -4,7 +4,7 @@ actions:
   - action: image-partition
     description: "Creating partitions..."
     imagename: {{ .suite }}-{{ .version }}-{{ .commit }}.img
-    imagesize: 4G
+    imagesize: 8G
     partitiontype: gpt
     mountpoints:
       - mountpoint: /
