@@ -20,7 +20,7 @@ python3 modebos server oci         # one rootfs tarball + one OCI container imag
 
 Every other target — `kvm`, `oci`, or any future one — does **not** bootstrap a filesystem itself. Its shim starts by `unpack`-ing the rootfs artifact, whose name it gets via the `{{ .rootfs }}` template variable (supplied with `-t rootfs:...`), then layers the target's own recipe on top. So:
 
-- `rootfs` is built **first**, always, exactly once per invocation.
+- `rootfs` is built **first**, and once per invocation (an existing tarball whose stamp matches is reused instead).
 - every other target consumes that same rootfs tarball as its base layer.
 - the rootfs target name is hard-coded — it cannot be renamed or removed.
 
@@ -35,7 +35,7 @@ python3 modebos --list-targets    # -t
 
 | Target | Artifact |
 |--------|----------|
-| [rootfs](rootfs/README.md) | Bootstraps the base Debian tarball every other target unpacks. Built first, always. |
+| [rootfs](rootfs/README.md) | Bootstraps the base Debian tarball every other target unpacks. Built first; reused when its stamp matches. |
 | [kvm](kvm/README.md) | KVM/QEMU platform image (disk image + kernel) |
 | [oci](oci/README.md) | OCI container image (importable into e.g. `podman`) |
 
@@ -99,6 +99,8 @@ With `modebos --dry-run -v ...` you can inspect the exact filenames, the rendere
 | [gactions](gactions/README.md) | mod | GitHub Actions runner tools | includes [systemd](systemd/README.md), [cloud](cloud/README.md), [kvm](kvm/README.md) |
 | [qemunet](qemunet/README.md) | mod | Static network config for QEMU user-mode networking | includes [systemd](systemd/README.md), [kvm](kvm/README.md) |
 | [lab](lab/README.md) | mod | Lab environment (9p mount detection, boot.sh) | includes [kvm](kvm/README.md); breaks [prod](prod/README.md) |
+| [ninep](ninep/README.md) | mod | 9p workspace mount (`/workspace` via virtio-9p) | includes [kvm](kvm/README.md) |
+| [strongswan](strongswan/README.md) | mod | StrongSwan IPsec client | includes [kvm](kvm/README.md) |
 | [prod](prod/README.md) | mod | Production-build marker (`label: false`) | breaks [qemunet](qemunet/README.md), [lab](lab/README.md) |
 | [rootfs](rootfs/README.md) | target | Root filesystem tarball target | includes [minbase](minbase/README.md), [debian](debian/README.md) |
 | [kvm](kvm/README.md) | target | KVM/QEMU platform image target | includes [cloud](cloud/README.md) |

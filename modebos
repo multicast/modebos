@@ -539,6 +539,41 @@ def artifact_name(target: str, mods_name: str, version: str, commit: str, reprod
     return "-".join(parts)
 
 
+def rootfs_reuse_stamp(suite: str, arch: str) -> str:
+    """Inputs affecting a rootfs build that its artifact name does not encode."""
+    return f"suite={suite}\narch={arch}\n"
+
+
+def can_reuse_rootfs(
+    output_dir: Path,
+    rootfs_file: str,
+    suite: str,
+    arch: str,
+    mods_dir: Path,
+) -> bool:
+    """
+    Reuse an existing rootfs archive only when it was built from the same inputs.
+
+    The artifact name encodes the version, the mod label and the commit, but
+    neither the suite, the architecture, nor the recipe contents, so reusing on
+    file existence alone would hand a stale image to the targets (and a boot
+    test would then validate the wrong image).
+    """
+    artifact = output_dir / rootfs_file
+    stamp = output_dir / (rootfs_file + ".stamp")
+    if not artifact.exists() or not stamp.exists():
+        return False
+    if stamp.read_text() != rootfs_reuse_stamp(suite, arch):
+        return False
+    newest_input = 0.0
+    for path in mods_dir.rglob("*"):
+        try:
+            newest_input = max(newest_input, path.stat().st_mtime)
+        except OSError:
+            continue  # a broken symlink in a mod must not block the build
+    return stamp.stat().st_mtime >= newest_input
+
+
 def build_target(
     registry: ModRegistry,
     script_dir: Path,
@@ -691,7 +726,20 @@ def main() -> None:
         target_params["kvm"]["partition_scheme"] = scheme_name
 
     output_dir = Path(args.output)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # A dangling symlink or a directory the user cannot write to fails here;
+        # say what to do instead of raising before any message is printed.
+        # resolve() names the real target of a dangling link, which is what the
+        # hint has to create (install -d on the link fails the same way mkdir did).
+        hint_path = output_dir.resolve()
+        print(f"Error: cannot use output directory {output_dir}: {exc}", file=sys.stderr)
+        print(
+            f"Hint: create it first, e.g. sudo install -d -o $(id -un) -g $(id -gn) {hint_path}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     build_info = get_build_info(script_dir, reproducible=args.reproducible)
 
@@ -728,7 +776,9 @@ def main() -> None:
         )
         + ".tar.gz"
     )
-    if not (output_dir / rootfs_file).exists():
+    if can_reuse_rootfs(output_dir, rootfs_file, args.suite, args.arch, script_dir / "mods"):
+        print(f"Reusing rootfs archive: {rootfs_file}")
+    else:
         build_target(
             registry,
             script_dir,
@@ -748,6 +798,10 @@ def main() -> None:
             target_params=target_params.get("rootfs"),
             reproducible=build_info.reproducible,
         )
+        if not args.dry_run:
+            # Records the inputs the name cannot carry, so the next run only
+            # reuses this archive if nothing that shaped it has changed.
+            (output_dir / (rootfs_file + ".stamp")).write_text(rootfs_reuse_stamp(args.suite, args.arch))
 
     # ── build each non-rootfs target ───────────────────────────────────
     for target in targets.keys():

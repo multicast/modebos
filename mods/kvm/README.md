@@ -27,9 +27,9 @@ python3 modebos minbase server cloud kvm
 Partitioning for Podman with dedicated `/var/lib/containers`:
 
 - GPT partition table
-- `/` on btrfs `root` (3072MB–100%)
+- `/` on btrfs `root` (1024MB–3072MB)
 - `/var/log` on ext4 `varlog` (256MB–1024MB)
-- `/var/lib/containers` on btrfs `containers` (1024MB–3072MB)
+- `/var/lib/containers` on btrfs `containers` (3072MB–100%)
 - `/boot/efi` on vfat `efi` (0%–256MB, boot flag)
 
 ```bash

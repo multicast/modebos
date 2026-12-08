@@ -58,7 +58,7 @@ With no arguments, help is printed and the run aborts. Unknown mod names abort w
 
 ### How it works
 
-`modebos` resolves all mod dependencies (aborting on circular dependencies and `breaks` conflicts), generates a self-contained debos "shim" recipe per target, and runs `debos` to produce the artifacts. The `rootfs` target is built first and every other target layers on top of that same rootfs.
+`modebos` resolves all mod dependencies (aborting on circular dependencies and `breaks` conflicts), generates a self-contained debos "shim" recipe per target, and runs `debos` to produce the artifacts. The `rootfs` target is built first (or reused from a matching stamped tarball) and every other target layers on top of that same rootfs.
 
 Mod concepts, the dependency/conflict model, and artifact naming are documented in [`mods/README.md`](mods/README.md) — read it before composing your own mods.
 
@@ -70,9 +70,11 @@ Generated files are placed in `./artifacts/` by default:
 - Target images, e.g. KVM `.raw`/`.img` files and OCI container archives (`*.tar.gz`)
 - Shim YAML recipes, kept for debugging, plus a `.yaml.log` per build
 
-`debos` runs with its scratch space backed by a sparse `12G` disk image under `artifacts/scratch/`, so builds are bounded by the artifact directory's filesystem rather than the fakemachine's RAM.
+`debos` is run from `artifacts/scratch/` with `--scratchsize 12G`; fakemachine backs that size with a sparse image in its own work directory, so only the output artifacts themselves live under `artifacts/` (the `scratch/` directory is the engine's empty working directory, not the disk image).
 
-`artifacts/` is git-ignored. Filenames follow the scheme documented in [`mods/README.md`](mods/README.md#artifact-naming).
+`artifacts/` is git-ignored. Filenames follow the scheme documented in [`mods/README.md`](mods/README.md#artifact-naming). The output directory is created if absent; an unusable path (for example a dangling symlink) fails with a hint instead of a traceback.
+
+A rootfs tarball is reused by a later run only when its `<tarball>.stamp` sidecar still matches: same suite and architecture, and no file under `mods/` newer than the archive. A missing or mismatched stamp rebuilds it, so a stale archive is never layered into a target image or handed to `test-image`.
 
 ## Running an Image Locally
 

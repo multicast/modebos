@@ -7,7 +7,7 @@
 ## Documentation Layout
 
 - `README.md` — user docs for `modebos`: CLI usage/options, build artifacts, verification loop, reproducible builds.
-- `mods/README.md` — user docs about **mods**: how a build works (rootfs always built, targets, what mods contribute), `include`/`breaks`, artifact naming, and the mod catalog.
+- `mods/README.md` — user docs about **mods**: how a build works (rootfs built first or reused, targets, what mods contribute), `include`/`breaks`, artifact naming, and the mod catalog.
 - `.agents/skills/modebos-mods/SKILL.md` — contributor guide for **creating/updating mods**: scaffolding, recipe files, wiring, verification.
 - This file — contributor notes on the *tool* itself (CLI, shim internals, git/versioning, pre-commit, environment). What the readmes or the mods skill cover is not repeated here.
 
@@ -49,4 +49,4 @@ pre-commit run --all-files                        # everything, incl. mypy + ban
 pre-commit run mypy bandit                        # slow checks only
 ```
 
-Unit tests live in `tests/` and run without privileges (`python3 -m unittest discover -s tests -p '*_test.py' -v`); `tests/image_boot_test.py` pins the verifier's contract and `tests/oci_archive_test.py` the container archive checker's; the README's dry-run loop and `test-image`/`test-oci` cover the rest.
+Unit tests live in `tests/` and run without privileges (`python3 -m unittest discover -s tests -p '*_test.py' -v`); `tests/builder_cli_test.py` pins the CLI contract (discovery, dry-run, rootfs reuse, output-directory errors), `tests/image_boot_test.py` the verifier's, and `tests/oci_archive_test.py` the container archive checker's; the README's dry-run loop and `test-image`/`test-oci` cover the rest.
