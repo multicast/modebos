@@ -15,7 +15,9 @@ actions:
         partition: containers
       - mountpoint: /boot/efi
         partition: efi
-        flags: [boot]
+        # The engine writes only mountpoint options into fstab and only
+        # partition flags into the GPT, so each field must sit on its own side.
+        options: [x-systemd.automount]
     partitions:
       - name: varlog
         fs: ext4
@@ -33,4 +35,4 @@ actions:
         fs: vfat
         start: 0%
         end: 256MB
-        options: [x-systemd.automount]
+        flags: [boot]

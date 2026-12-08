@@ -27,7 +27,7 @@ Usage, options, and examples live in `README.md`. Dev-only gotchas:
 
 ## Verification Loop
 
-The commands are in `README.md` under "Verification Without a Privileged Host". Environment notes not in the README:
+The build/test commands are in `README.md` ("Testing an Image", "Verification Without a Privileged Host"). Environment notes not in the README:
 
 - `requirements.txt` is only `PyYAML`; the manual yamllint step also needs `pip install yamllint`.
 - When validating a rendered shim with debos, only `rootfs` needs supplying via `-t` — it is not in the shim's `variables:` block.
@@ -46,7 +46,7 @@ Run them without committing:
 
 ```bash
 pre-commit run --all-files                        # everything, incl. mypy + bandit
-pre-commit run --hook-stage pre-push mypy bandit  # slow checks only
+pre-commit run mypy bandit                        # slow checks only
 ```
 
-There is no unit-test suite — `tests/` is absent (hook exclusions for it are defensive leftovers). The dry-run loop in the README is the actual test surface. Expect no CI workflows (`.github/` is absent); pre-commit is the only automated gate.
+Unit tests live in `tests/` and run without privileges (`python3 -m unittest discover -s tests -p '*_test.py' -v`); `tests/image_boot_test.py` pins the verifier's contract and `tests/oci_archive_test.py` the container archive checker's; the README's dry-run loop and `test-image`/`test-oci` cover the rest.

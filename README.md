@@ -86,7 +86,7 @@ Building with the [`qemunet`](mods/qemunet/README.md) mod and the [`kvm`](mods/k
 ./qemu.sh artifacts/modebos-<version>-qemunet-kvm[-<commit>].qcow2
 ```
 
-`qemu.sh` starts `qemu-system-x86_64` with KVM, forwards guest SSH to a free host port, and removes the copy-on-write overlay on exit — the built image is never modified. It prints the SSH command to use, typically `ssh -p <port> debian@localhost`.
+`qemu.sh` starts `qemu-system-x86_64` with KVM, forwards guest SSH to a free host port, and removes the copy-on-write overlay on exit — the built image is never modified. It prints the SSH command to use, typically `ssh -p <port> debian@localhost`. The guest accepts key-only login, so it passes no credential: put your public key in `mods/debian/files/home/debian/.ssh/authorized_keys` (git-ignored) before building, or reach a freshly built image through `test-image`, which generates and injects a run key.
 
 Optional arguments and environment:
 
@@ -94,6 +94,82 @@ Optional arguments and environment:
 - `VM_CPU` (default `2`), `VM_MEMORY` in GB (default `1`), `SSH_PORT` (default: a free port).
 
 Running requires host virtualization (KVM) and OVMF firmware at `/usr/share/qemu/OVMF.fd`.
+
+## Testing an Image
+
+A build only proves the image was assembled. `test-image` proves it actually
+boots, brings up its services and is reachable — and it is what the Forgejo
+workflow gates publication on:
+
+```sh
+# Build the lab image, then verify it end to end
+./modebos lab kvm
+./test-image artifacts/modebos-<version>-lab-kvm.qcow2 --mods lab
+```
+
+It boots the qcow2 under a temporary copy-on-write overlay, waits until the
+guest accepts SSH as the default `debian` account, runs a fixed set of checks
+inside the guest, and prints one line per check plus a `SUMMARY`:
+
+- **base checks** (every image): SSH session, `MODEBOS_NAME`/`MODEBOS_VERSION`
+  in `/etc/os-release`, no failed systemd units, the default account and its
+  home, a default route;
+- **mod checks** (only when the mod was requested): `cloud-init` for `cloud`,
+  the QEMU guest agent for the `kvm` target, `/workspace` mounted over 9p for
+  `ninep`, `/mnt/nine` mounted and `9p-boot` succeeded for `lab`.
+
+Login is key-only: the verifier generates an ed25519 key pair for the run and
+never holds a password. An image built with the `cloud` mod gets the public key
+from a cloud-init NoCloud seed ISO at first boot; any other image gets it
+injected with `virt-customize` into a disposable copy, and that copy boots
+while the artifact stays untouched. Neither the image nor the verifier depends
+on a shipped credential — images built without the `cloud` mod must have
+`libguestfs-tools` on the host.
+
+`--mods` takes the same mods you built with (their `include` graph is followed),
+`--checks` narrows the mod checks, and `--timeout` (default 300 s) bounds the
+whole run. `VM_CPU`/`VM_MEMORY` override the machine size. The artifact is
+never written to: guest writes land in an overlay inside a hidden run-local
+directory beside it that is removed on every exit path, while the guest console
+log is kept and its path printed.
+
+Before it starts anything, `test-image` checks the host can boot a machine at
+all — `qemu-system-x86_64`, `qemu-img` and `ssh-keygen` on `PATH`, `xorriso`
+(the seed ISO) or `virt-customize` (offline injection) depending on the image,
+OVMF firmware at `/usr/share/qemu/OVMF.fd` (override with `VM_FIRMWARE`), and a
+readable and writable `/dev/kvm`. A missing prerequisite is reported as a setup
+error naming every absent item and exits 2, so a mis-provisioned host is not
+mistaken for an image that never boots.
+
+Exit status tells an operator what broke:
+
+| Status | Meaning |
+|--------|---------|
+| `0` | guest came up and every executed check passed |
+| `1` | a check failed (the image booted) |
+| `2` | the guest never became reachable, the image is unusable, or a host prerequisite is missing |
+| `3` | bad arguments |
+
+Host dependencies, all checked up front: `qemu-system-x86`, `qemu-utils`,
+`openssh-client`, `ovmf`, `xorriso` (or `libguestfs-tools` when the image has no
+cloud-init), and a readable and writable `/dev/kvm`.
+
+### Testing an OCI archive
+
+A container archive cannot be booted, so it is verified structurally instead:
+
+```sh
+./modebos minbase server oci
+./test-oci artifacts/modebos-<version>-oci.tar.gz --suite testing
+```
+
+`test-oci` extracts the archive and checks the layout marker, the index, every
+referenced blob (existence, recorded size, content digest), each layer's diff
+ID against its uncompressed bytes, and that the image reference names
+`debian:<suite>`. It needs no container runtime and no privileges, and exits
+`0` when every check passes, `1` when the archive is invalid, and `3` on bad
+arguments. `--suite` is optional; without it any `debian:<suite>` reference is
+accepted. Importing the archive with `podman load` stays a manual step.
 
 ## Modules
 
@@ -112,6 +188,9 @@ python3 scripts/yamllint_check.py --strict -c .yamllint.yaml mods/oci/target.yam
 
 # Validate one rendered shim with debos (use the filename printed above)
 debos --dry-run -v -t rootfs:test.tar.gz artifacts/<shim-from-dry-run>.yaml
+
+# Verifier contract tests (no boot, no KVM needed)
+python3 -m unittest discover -s tests -p '*_test.py' -v
 ```
 
 Full builds require a privileged environment, e.g. `docker run --cap-add=SYS_ADMIN`.
