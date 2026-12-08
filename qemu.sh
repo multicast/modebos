@@ -67,8 +67,10 @@ SSH_PORT="${SSH_PORT:-$(python3 -c "import socket; s=socket.socket(); s.bind((''
 echo "Creating snapshot: $SNAP"
 qemu-img create -f qcow2 -b "$BASE" -F qcow2 "$SNAP"
 
-echo "Starting VM..."
+echo "Starting VM in 10sec or after enter, you can use the following ssh command:"
 echo "SSH: ssh -p $SSH_PORT debian@localhost"
+read -r -t 10
+
 qemu-system-x86_64 -accel kvm -cpu host -smp "$VM_CPU" -m "${VM_MEMORY}G" \
     -bios /usr/share/qemu/OVMF.fd \
     -netdev user,id=net0,hostfwd=tcp::"${SSH_PORT}"-:22 -device virtio-net-pci,netdev=net0 \

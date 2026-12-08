@@ -338,6 +338,7 @@ class ShimWriter:
             "    chroot: true\n"
             "    command: |\n"
             "      rm -f /etc/apt/sources.list\n"
+            "      rm -f /etc/apt/apt.conf.d/99mmdebstrap\n"
             "      mkdir -p /etc/apt/sources.list.d\n"
             "      cat > /etc/apt/sources.list.d/debian.sources <<'EOF'\n"
             "      Types: deb\n"

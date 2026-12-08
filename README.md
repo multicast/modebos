@@ -191,10 +191,9 @@ Mods are composable configurations that define targets and the content of the re
 A full build starts the engine's own VM, so it needs a virtualizable `/dev/kvm`
 (group access for the caller) or user namespaces, and builds the root filesystem
 as root inside that VM. A container without either fails at the rootfs stage.
-That is not a privileged host: this project's CI runs the whole gate as an
-unprivileged account in the `kvm` group with passwordless `apt-get` (see
-[.forgejo/workflows/README.md](.forgejo/workflows/README.md)). Where no build can
-run at all, recipes can be validated instead:
+That is not a privileged host: the gate can run as an unprivileged account in
+the `kvm` group with passwordless `apt-get`. Where no build can run at all,
+recipes can be validated instead:
 
 ```sh
 # Lint recipes (Go-template aware; plain yamllint chokes on {{ }})
