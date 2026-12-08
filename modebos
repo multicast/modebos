@@ -481,6 +481,9 @@ class DebosRunner:
         )
         if rootfs:
             cmd.extend(["-t", f"rootfs:{rootfs}"])
+        # Passed to the engine explicitly: exporting it in our own environment is
+        # not enough for the recipes' chrooted steps to see it.
+        cmd.extend(["-e", f"SOURCE_DATE_EPOCH:{os.environ['SOURCE_DATE_EPOCH']}"])
         # Target recipes decide whether to keep the pinned source list in the
         # resulting image based on this variable.
         cmd.extend(["-t", f"reproducible:{'true' if reproducible else 'false'}"])
