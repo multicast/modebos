@@ -3,7 +3,7 @@
 
 # oci
 
-OCI container image target: takes the build rootfs and emits a reproducible OCI image archive (digest-verified blobs, `os-release` metadata, normalized timestamps/modes), shipped as `suite-oci-...-tar.gz`. Depends on [minbase](../minbase/README.md).
+OCI container image target: takes the build rootfs and emits an OCI image archive (digest-verified blobs, `os-release` metadata, sorted epoch-stamped members), shipped as `suite-oci-...-tar.gz`. Two builds of one `VERSION` produce a byte-identical archive, which the acceptance gate compares. The layer is packed on the host from the unpacked root filesystem, never from inside a chroot: debos writes `/usr/sbin/policy-rc.d` and a copy of the builder's `/etc/resolv.conf` into the tree for the duration of every chrooted action and exposes the container's `/run`, so packing there shipped that build-host state as image content. On the host the layer keeps ACL and file-capability xattrs (a chroot pack dropped them) and `/run` with `/run/lock` are created against the unpacked tree, because a chroot's private `/run` never reaches the image. Depends on [minbase](../minbase/README.md).
 
 This target rewrites `/etc/os-release` and appends the same modebos provenance fields as [rootfs](../rootfs/README.md): `MODEBOS_NAME`, `MODEBOS_VERSION`, and — for reproducible builds — `MODEBOS_REPRODUCIBLE`.
 

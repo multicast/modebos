@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -77,6 +78,14 @@ class DryRunTests(unittest.TestCase):
             self.assertIn("[DRY RUN] Would run: debos", result.stdout)
             self.assertTrue((output_dir / f"modebos-{VERSION}-oci.yaml").is_file())
             self.assertTrue((output_dir / f"modebos-{VERSION}-rootfs.yaml").is_file())
+
+    def test_dry_run_passes_the_build_epoch_to_the_engine(self) -> None:
+        """Chrooted steps only see the epoch if the runner passes it explicitly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = dry_run(Path(tmp), "minbase", "oci")
+            self.assertEqual(result.returncode, 0)
+            epoch = int(datetime.strptime(VERSION, "%Y%m%d").replace(tzinfo=timezone.utc).timestamp())
+            self.assertIn(f"-e SOURCE_DATE_EPOCH:{epoch}", result.stdout)
 
     def test_dry_run_does_not_claim_a_built_rootfs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
