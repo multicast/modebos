@@ -12,3 +12,10 @@ actions:
 
   - action: overlay
     source: files
+
+  # A developer's authorized_keys copied in by the overlay keeps the host's
+  # mode; sshd refuses a key file writable by group or others, so normalize the
+  # directory and its files here and keep the built modes independent of umask.
+  - action: run
+    chroot: true
+    command: chown -R debian:debian /home/debian/.ssh && chmod 700 /home/debian/.ssh && find /home/debian/.ssh -type f -exec chmod 600 {} +

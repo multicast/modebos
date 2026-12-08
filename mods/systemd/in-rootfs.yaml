@@ -25,3 +25,6 @@ actions:
   - action: run
     chroot: true
     command: systemctl enable systemd-resolved
+
+  - action: overlay
+    source: files

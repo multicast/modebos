@@ -4,7 +4,7 @@ set -euo pipefail
 if [ $# -lt 1 ]; then
     echo "Usage: $0 <qcow2-file> [mount-tag [shared-dir]]"
     echo "  If mount-tag is given, shared-dir (default: .) is shared into the VM via 9p."
-    echo "  If mount-tag is omitted, no shared directory is mounted."
+    echo "  If mount-tag is omitted, a scratch directory is shared with tag 'scratch'."
     echo "  Set VM_CPU (default: 2), VM_MEMORY in GB (default: 1), SSH_PORT (default: auto)."
     exit 1
 fi
@@ -13,7 +13,7 @@ case "$1" in
     -h|--help)
         echo "Usage: $0 <qcow2-file> [mount-tag [shared-dir]]"
         echo "  If mount-tag is given, shared-dir (default: .) is shared into the VM via 9p."
-        echo "  If mount-tag is omitted, no shared directory is mounted."
+        echo "  If mount-tag is omitted, a scratch directory is shared with tag 'scratch'."
         echo "  Set VM_CPU (default: 2), VM_MEMORY in GB (default: 1), SSH_PORT (default: auto)."
         exit 0
         ;;
@@ -28,14 +28,18 @@ if [ ! -f "$BASE" ]; then
     exit 1
 fi
 
-SNAP="$(mktemp "${BASE%.qcow2}-snap.XXXXXX.qcow2")"
+# Hidden run-local directory beside the image: same filesystem as the artifact
+# (a RAM-backed one keeps guest writes in RAM) but never a bare `*.qcow2` that
+# the publishing job's upload glob would collect.
+SNAPDIR="$(mktemp -d "$(dirname "$BASE")/.qemu-snap.XXXXXX")"
+SNAP="$SNAPDIR/overlay.qcow2"
 SNAP_ESC="${SNAP//,/,,}"
 TMPDIR_shared=""
 
 cleanup() {
-    if [ -f "$SNAP" ]; then
-        rm -f "$SNAP"
-        echo "Removed snapshot: $SNAP"
+    if [ -d "$SNAPDIR" ]; then
+        rm -rf "$SNAPDIR"
+        echo "Removed snapshot directory: $SNAPDIR"
     fi
     if [ -n "$TMPDIR_shared" ] && [ -d "$TMPDIR_shared" ]; then
         rmdir "$TMPDIR_shared" 2>/dev/null && echo "Removed temp dir: $TMPDIR_shared"

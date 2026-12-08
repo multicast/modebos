@@ -328,6 +328,10 @@ class ShimWriter:
             '    variant: "minbase"\n'
             "    include:\n"
             "      - linux-sysctl-defaults\n"
+            # A pinned snapshot date is older than the Release file's
+            # Valid-Until by design, so apt must not reject it.
+            "    apt-opts:\n"
+            "      - 'Acquire::Check-Valid-Until \"false\"'\n"
             "\n"
             "  - action: run\n"
             '    description: "Write snapshot-pinned deb822 APT sources"\n'
