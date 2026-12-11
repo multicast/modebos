@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025 Matej Kovac <matej.kovac+modebos@gmail.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""
+test-oci — structural acceptance test for a built OCI image archive.
+
+A successful build only proves the target recipe ran; this script proves the
+archive it produced is a valid OCI image layout: the layout marker and index
+parse, every blob the index and manifest reference exists under its digest
+filename with the recorded size and content, each layer's diff ID matches its
+uncompressed bytes, and the image reference names the Debian suite.  It reads
+the archive with the standard library only — no container runtime and no
+privileges — so it runs wherever a built artifact can be inspected.
+
+Usage:
+    ./test-oci <image.tar.gz> [--suite testing]
+"""
+
+import argparse
+import gzip
+import hashlib
+import json
+import sys
+import tarfile
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+# ── Constants ──────────────────────────────────────────────────────────────
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 3
+
+INDEX_MEDIA = "application/vnd.oci.image.index.v1+json"
+MANIFEST_MEDIA = "application/vnd.oci.image.manifest.v1+json"
+REF_ANNOTATION = "org.opencontainers.image.ref.name"
+LAYOUT_VERSION = "1.0.0"
+
+
+class Invalid(Exception):
+    """A check found the archive invalid; the message is the reason."""
+
+
+class Parser(argparse.ArgumentParser):
+    """Argument errors exit with the usage status, not argparse's 2."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        print(f"test-oci: error: {message}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────
+
+
+def read_json(path: Path, what: str) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise Invalid(f"{what}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise Invalid(f"{what}: not a JSON object")
+    return data
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_uncompressed(path: Path) -> str:
+    digest = hashlib.sha256()
+    with gzip.open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verified_blob(root: Path, entry: Any, what: str) -> Path:
+    """Resolve one descriptor to its blob file, requiring digest and size to match."""
+    if not isinstance(entry, dict):
+        raise Invalid(f"{what}: missing descriptor")
+    digest = entry.get("digest")
+    size = entry.get("size")
+    if not isinstance(digest, str) or ":" not in digest:
+        raise Invalid(f"{what}: missing or malformed digest")
+    algorithm, hexdigest = digest.split(":", 1)
+    if algorithm != "sha256":
+        raise Invalid(f"{what}: unsupported digest algorithm '{algorithm}'")
+    path = root / "blobs" / algorithm / hexdigest
+    if not path.is_file():
+        raise Invalid(f"{what}: missing blob {digest}")
+    if not isinstance(size, int):
+        raise Invalid(f"{what}: missing size")
+    actual_size = path.stat().st_size
+    if actual_size != size:
+        raise Invalid(f"{what}: blob size {actual_size} != recorded {size}")
+    actual_digest = sha256(path)
+    if actual_digest != hexdigest:
+        raise Invalid(f"{what}: blob content {actual_digest} != recorded {digest}")
+    return path
+
+
+def index_entries(root: Path) -> list[Any]:
+    index = read_json(root / "index.json", "index.json")
+    entries = index.get("manifests")
+    if not isinstance(entries, list) or not entries:
+        raise Invalid("index.json: no manifests")
+    return entries
+
+
+def manifest_of(root: Path, entry: Any, what: str) -> dict[str, Any]:
+    manifest = read_json(verified_blob(root, entry, what), f"{what} manifest")
+    if manifest.get("mediaType") != MANIFEST_MEDIA:
+        raise Invalid(f"{what}: manifest mediaType {manifest.get('mediaType')!r}, expected {MANIFEST_MEDIA!r}")
+    return manifest
+
+
+def config_of(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    return read_json(verified_blob(root, manifest.get("config"), "config"), "config")
+
+
+# ── Checks ─────────────────────────────────────────────────────────────────
+
+
+def check_layout_marker(root: Path, _suite: str | None) -> None:
+    marker = read_json(root / "oci-layout", "oci-layout")
+    version = marker.get("imageLayoutVersion")
+    if version != LAYOUT_VERSION:
+        raise Invalid(f"oci-layout: imageLayoutVersion {version!r}, expected {LAYOUT_VERSION!r}")
+
+
+def check_layout_files(root: Path, _suite: str | None) -> None:
+    # The target ships exactly these entries; anything else means a stray file
+    # (or a sidecar manifest) leaked into the archive.
+    allowed = {"oci-layout", "index.json", "blobs"}
+    unexpected = sorted(path.name for path in root.iterdir() if path.name not in allowed)
+    if unexpected:
+        raise Invalid(f"unexpected entries: {', '.join(unexpected)}")
+    for name in sorted(allowed - {"blobs"}):
+        if not (root / name).is_file():
+            raise Invalid(f"missing {name}")
+
+
+def check_index_schema(root: Path, _suite: str | None) -> None:
+    index = read_json(root / "index.json", "index.json")
+    if index.get("schemaVersion") != 2:
+        raise Invalid(f"index.json: schemaVersion {index.get('schemaVersion')!r}, expected 2")
+    if index.get("mediaType") != INDEX_MEDIA:
+        raise Invalid(f"index.json: mediaType {index.get('mediaType')!r}, expected {INDEX_MEDIA!r}")
+    index_entries(root)
+
+
+def check_index_reference(root: Path, suite: str | None) -> None:
+    expected = f"debian:{suite}" if suite else None
+    for number, entry in enumerate(index_entries(root), start=1):
+        what = f"index manifest {number}"
+        annotations = (entry or {}).get("annotations") if isinstance(entry, dict) else None
+        reference = annotations.get(REF_ANNOTATION) if isinstance(annotations, dict) else None
+        if not isinstance(reference, str) or not reference.startswith("debian:"):
+            raise Invalid(f"{what}: reference annotation {reference!r}, expected 'debian:<suite>'")
+        if expected is not None and reference != expected:
+            raise Invalid(f"{what}: reference {reference!r}, expected {expected!r}")
+
+
+def check_index_platform(root: Path, _suite: str | None) -> None:
+    for number, entry in enumerate(index_entries(root), start=1):
+        what = f"index manifest {number}"
+        platform = entry.get("platform") if isinstance(entry, dict) else None
+        if not isinstance(platform, dict):
+            raise Invalid(f"{what}: no platform")
+        if platform.get("os") != "linux":
+            raise Invalid(f"{what}: platform os {platform.get('os')!r}, expected 'linux'")
+        architecture = platform.get("architecture")
+        if not isinstance(architecture, str) or not architecture:
+            raise Invalid(f"{what}: no platform architecture")
+        config = config_of(root, manifest_of(root, entry, what))
+        if config.get("architecture") != architecture:
+            raise Invalid(f"{what}: config architecture {config.get('architecture')!r} != platform {architecture!r}")
+
+
+def check_manifest_blobs(root: Path, _suite: str | None) -> None:
+    for number, entry in enumerate(index_entries(root), start=1):
+        manifest_of(root, entry, f"index manifest {number}")
+
+
+def check_config_blobs(root: Path, _suite: str | None) -> None:
+    for number, entry in enumerate(index_entries(root), start=1):
+        config = config_of(root, manifest_of(root, entry, f"index manifest {number}"))
+        if config.get("os") != "linux":
+            raise Invalid(f"config: os {config.get('os')!r}, expected 'linux'")
+
+
+def check_layer_blobs(root: Path, _suite: str | None) -> None:
+    for number, entry in enumerate(index_entries(root), start=1):
+        what = f"index manifest {number}"
+        manifest = manifest_of(root, entry, what)
+        layers = manifest.get("layers")
+        if not isinstance(layers, list) or not layers:
+            raise Invalid(f"{what}: no layers")
+        for layer_number, layer in enumerate(layers, start=1):
+            verified_blob(root, layer, f"{what} layer {layer_number}")
+
+
+def check_config_diff_ids(root: Path, _suite: str | None) -> None:
+    # The diff ID is the digest of the uncompressed layer, so it proves the
+    # layer bytes are the ones the config describes, not merely well-addressed.
+    for number, entry in enumerate(index_entries(root), start=1):
+        what = f"index manifest {number}"
+        manifest = manifest_of(root, entry, what)
+        config = config_of(root, manifest)
+        layers = manifest.get("layers") or []
+        rootfs = config.get("rootfs") if isinstance(config.get("rootfs"), dict) else {}
+        diff_ids = rootfs.get("diff_ids") or []
+        if len(diff_ids) != len(layers):
+            raise Invalid(f"{what}: {len(diff_ids)} diff IDs for {len(layers)} layers")
+        for layer_number, (layer, diff_id) in enumerate(zip(layers, diff_ids), start=1):
+            path = verified_blob(root, layer, f"{what} layer {layer_number}")
+            if not isinstance(diff_id, str) or ":" not in diff_id:
+                raise Invalid(f"{what} layer {layer_number}: malformed diff ID {diff_id!r}")
+            algorithm, hexdigest = diff_id.split(":", 1)
+            if algorithm != "sha256":
+                raise Invalid(f"{what} layer {layer_number}: unsupported diff ID algorithm '{algorithm}'")
+            try:
+                actual = sha256_uncompressed(path)
+            except OSError as exc:
+                raise Invalid(f"{what} layer {layer_number}: cannot decompress: {exc}") from exc
+            if actual != hexdigest:
+                raise Invalid(f"{what} layer {layer_number}: uncompressed sha256 {actual} != diff ID {diff_id}")
+
+
+CHECKS: list[tuple[str, Callable[[Path, str | None], None]]] = [
+    ("layout.marker", check_layout_marker),
+    ("layout.files", check_layout_files),
+    ("index.schema", check_index_schema),
+    ("index.reference", check_index_reference),
+    ("index.platform", check_index_platform),
+    ("manifest.blobs", check_manifest_blobs),
+    ("config.blobs", check_config_blobs),
+    ("layer.blobs", check_layer_blobs),
+    ("config.diff-ids", check_config_diff_ids),
+]
+
+
+# ── Main ───────────────────────────────────────────────────────────────────
+
+
+def validate(archive: Path, suite: str | None) -> list[tuple[str, str | None]]:
+    """Run every check against the extracted layout; return (name, reason-or-None)."""
+    with tempfile.TemporaryDirectory(prefix="oci-test-") as tmp:
+        root = Path(tmp) / "image"
+        root.mkdir()
+        try:
+            with tarfile.open(archive) as tar:
+                tar.extractall(root, filter="data")
+        except (tarfile.TarError, OSError) as exc:
+            return [("archive.readable", str(exc))]
+
+        failures: dict[str, str] = {}
+        for name, check in CHECKS:
+            try:
+                check(root, suite)
+            except Invalid as exc:
+                failures[name] = str(exc)
+        return [(name, failures.get(name)) for name, _ in CHECKS]
+
+
+def parse_args(argv: list[str]) -> tuple[Parser, argparse.Namespace]:
+    parser = Parser(
+        prog="test-oci",
+        description="Verify that a built OCI image archive is a complete, digest-consistent layout.",
+        usage="%(prog)s <image.tar.gz> [--suite SUITE]",
+    )
+    parser.add_argument("archive", help="built OCI image archive to verify")
+    parser.add_argument(
+        "--suite",
+        default="",
+        help="expected Debian suite in the image reference (default: accept any debian:<suite>)",
+    )
+    args = parser.parse_args(argv)
+    return parser, args
+
+
+def main(argv: list[str]) -> int:
+    parser, args = parse_args(argv)
+
+    archive = Path(args.archive).resolve()
+    if not archive.is_file():
+        print(f"test-oci: not a regular file: {args.archive}", file=sys.stderr)
+        parser.print_usage(sys.stderr)
+        return EXIT_USAGE
+
+    print(f"Archive: {archive}")
+    results = validate(archive, args.suite or None)
+    passed = failed = 0
+    for name, reason in results:
+        if reason is None:
+            print(f"PASS {name}")
+            passed += 1
+        else:
+            print(f"FAIL {name}: {reason}")
+            failed += 1
+    print(f"SUMMARY pass={passed} fail={failed}")
+    if failed:
+        print(f"FAILED: {failed} check(s) failed", file=sys.stderr)
+        return EXIT_FAILED
+    print(f"PASSED: {archive.name} is a valid OCI image layout")
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

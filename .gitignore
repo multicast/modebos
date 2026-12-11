@@ -1,0 +1,17 @@
+/.devin/
+/.vscode/
+/.windsurf/
+
+__pycache__
+.mypy_cache
+.ruff_cache
+.pytest_cache
+
+/artifacts
+
+# optional authorized_keys to bake into images - e.g. for testing images under kvm
+/mods/debian/files/home/debian/.ssh/authorized_keys
+/mods/debian/files/root/.ssh/authorized_keys
+
+# reproducibility builds checks
+/repro-check-*

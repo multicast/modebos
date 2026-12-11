@@ -82,6 +82,9 @@ repos:
     hooks:
       - id: mypy
         # Removed 'exclude: ^.*$' so it actually runs
+        # test-image and test-oci are extensionless like modebos, and mypy maps
+        # them all to "__main__"; their logic is covered by tests/ instead.
+        exclude: ^test-(image|oci)$
         additional_dependencies: [types-requests, types-python-dateutil, types-PyYAML]
         args: [--strict, --ignore-missing-imports]
 

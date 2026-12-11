@@ -70,7 +70,11 @@ def main(argv: list[str]) -> int:
             if problem.level == "error" or (strict and problem.level == "warning"):
                 failed = True
             if problem.level == "error" or strict:
-                print(f"{path}:{problem.line}:{problem.column}: {problem.level}: {problem.desc} ({problem.rule})")
+                # A syntax error has no rule, and its description already names
+                # one ("... (syntax)"), so the slot is only added when there is
+                # a rule to name.
+                rule = f" ({problem.rule})" if problem.rule else ""
+                print(f"{path}:{problem.line}:{problem.column}: {problem.level}: {problem.desc}{rule}")
     return 1 if failed else 0
 
 

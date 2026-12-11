@@ -1,5 +1,6 @@
-{{- $suite := or .suite "trixie" -}}
+{{- $suite := or .suite "testing" -}}
 {{- $version := or .version (now | date "20060102") -}}
+{{- $version_date := or .version_date $version -}}
 {{- $commit := or .commit "unknown" -}}
 
 architecture: {{ .architecture }}
@@ -18,39 +19,63 @@ actions:
       echo 'HOME_URL="https://www.debian.org/"' >> /etc/os-release
       echo 'SUPPORT_URL="https://www.debian.org/support"' >> /etc/os-release
       echo 'BUG_REPORT_URL="https://bugs.debian.org/"' >> /etc/os-release
+      . /etc/os-release
+      prefix=""
+      suffix=""
+      if [ "{{ .reproducible }}" = "true" ]; then
+        prefix="Reproducible "
+        suffix="{{ $version }}T000000Z"
+      fi
+      printf 'MODEBOS_NAME="Modebos %s%s"\n' "$prefix" "$PRETTY_NAME" >> /etc/os-release
+      printf 'MODEBOS_VERSION="%s"\n' "{{ $version_date }}" >> /etc/os-release
+      if [ -n "$suffix" ]; then
+        printf 'MODEBOS_REPRODUCIBLE="%s"\n' "$suffix" >> /etc/os-release
+      fi
 
   - action: run
     description: "Recreate runtime mountpoint dirs"
-    chroot: true
     command: |
       set -e
-      install -d -m 0755 /run
-      install -d -m 1777 /run/lock
-      ln -sfn /run /var/run
-      ln -sfn /run/lock /var/lock
+      # Host-side against the unpacked tree: a chroot gets the container
+      # runtime's private /run, so creating /run there would not reach the image
+      # and the layer would ship whatever /run the base happened to have.
+      install -d -m 0755 "$ROOTDIR/run"
+      install -d -m 1777 "$ROOTDIR/run/lock"
+      ln -sfn /run "$ROOTDIR/var/run"
+      ln -sfn /run/lock "$ROOTDIR/var/lock"
 
+  # Packed on the host, from the unpacked root filesystem, because a chroot is
+  # not the image: debos writes /usr/sbin/policy-rc.d and a copy of the
+  # builder's /etc/resolv.conf into the tree for the duration of every chrooted
+  # action and exposes the container's /run. Packing from inside one shipped
+  # that scaffolding and the runtime's /run/host/<uuid> as image content, which
+  # also made the archive differ between two builds of one version.
   - action: run
     description: "Assemble OCI image layout"
-    chroot: true
     command: |
       set -e
+      root="$ROOTDIR"
 
       epoch="${SOURCE_DATE_EPOCH:-$(date +%s)}"
       created="$(date -u -d "@${epoch}" +%Y-%m-%dT%H:%M:%SZ)"
 
-      mkdir -p /oci-build/blobs/sha256
+      mkdir -p "$root/oci-build/blobs/sha256"
 
-      tar -C / --exclude=./oci-build --exclude=./sys --exclude=./proc --exclude=./dev \
-        --sort=name --numeric-owner --owner=0 --group=0 --mtime="@${epoch}" -cf /oci-build/layer.tar .
+      # --xattrs keeps ACLs and file capabilities (ping's cap_net_raw) in the
+      # layer; --pax-option drops the build-time atime/ctime those headers add,
+      # so the archive still reproduces.
+      tar -C "$root" --exclude=./oci-build --exclude=./sys --exclude=./proc --exclude=./dev \
+        --xattrs --xattrs-include='*.*' --pax-option=delete=atime,delete=ctime \
+        --sort=name --numeric-owner --owner=0 --group=0 --mtime="@${epoch}" -cf "$root/oci-build/layer.tar" .
 
-      diff_id="$(sha256sum /oci-build/layer.tar | cut -d' ' -f1)"
+      diff_id="$(sha256sum "$root/oci-build/layer.tar" | cut -d' ' -f1)"
 
-      gzip -n -f /oci-build/layer.tar
-      layer_digest="$(sha256sum /oci-build/layer.tar.gz | cut -d' ' -f1)"
-      layer_size="$(wc -c < /oci-build/layer.tar.gz)"
-      mv /oci-build/layer.tar.gz "/oci-build/blobs/sha256/${layer_digest}"
+      gzip -n -f "$root/oci-build/layer.tar"
+      layer_digest="$(sha256sum "$root/oci-build/layer.tar.gz" | cut -d' ' -f1)"
+      layer_size="$(wc -c < "$root/oci-build/layer.tar.gz")"
+      mv "$root/oci-build/layer.tar.gz" "$root/oci-build/blobs/sha256/${layer_digest}"
 
-      cat > /oci-build/config.json <<EOF
+      cat > "$root/oci-build/config.json" <<EOF
       {
         "architecture": "{{ .architecture }}",
         "os": "linux",
@@ -85,11 +110,11 @@ actions:
       }
       EOF
 
-      config_digest="$(sha256sum /oci-build/config.json | cut -d' ' -f1)"
-      config_size="$(wc -c < /oci-build/config.json)"
-      mv /oci-build/config.json "/oci-build/blobs/sha256/${config_digest}"
+      config_digest="$(sha256sum "$root/oci-build/config.json" | cut -d' ' -f1)"
+      config_size="$(wc -c < "$root/oci-build/config.json")"
+      mv "$root/oci-build/config.json" "$root/oci-build/blobs/sha256/${config_digest}"
 
-      cat > /oci-build/manifest.json <<EOF
+      cat > "$root/oci-build/manifest.json" <<EOF
       {
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.manifest.v1+json",
@@ -108,11 +133,11 @@ actions:
       }
       EOF
 
-      manifest_digest="$(sha256sum /oci-build/manifest.json | cut -d' ' -f1)"
-      manifest_size="$(wc -c < /oci-build/manifest.json)"
-      mv /oci-build/manifest.json "/oci-build/blobs/sha256/${manifest_digest}"
+      manifest_digest="$(sha256sum "$root/oci-build/manifest.json" | cut -d' ' -f1)"
+      manifest_size="$(wc -c < "$root/oci-build/manifest.json")"
+      mv "$root/oci-build/manifest.json" "$root/oci-build/blobs/sha256/${manifest_digest}"
 
-      cat > /oci-build/index.json <<EOF
+      cat > "$root/oci-build/index.json" <<EOF
       {
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.index.v1+json",
@@ -133,15 +158,15 @@ actions:
       }
       EOF
 
-      printf '{"imageLayoutVersion":"1.0.0"}\n' > /oci-build/oci-layout
+      printf '{"imageLayoutVersion":"1.0.0"}\n' > "$root/oci-build/oci-layout"
 
-      tar -C /oci-build --sort=name --numeric-owner --owner=0 --group=0 --mtime="@${epoch}" -cf /oci-image.tar .
-      gzip -n -f /oci-image.tar
+      tar -C "$root/oci-build" --sort=name --numeric-owner --owner=0 --group=0 --mtime="@${epoch}" -cf "$root/oci-image.tar" .
+      gzip -n -f "$root/oci-image.tar"
 
   - action: run
     description: "Move OCI image archive to artifact dir"
     command: |
       set -e
-      base="{{ $suite }}-oci{{ if .mods }}-{{ .mods }}{{ end }}-{{ $version }}-{{ $commit }}"
+      base="{{ .artifact_base }}"
       mv "$ROOTDIR/oci-image.tar.gz" "$ARTIFACTDIR/${base}.tar.gz"
       rm -rf "$ROOTDIR/oci-build"

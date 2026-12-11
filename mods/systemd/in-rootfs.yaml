@@ -3,6 +3,7 @@ architecture: amd64
 actions:
   - action: apt
     packages:
+      - dbus-user-session
       - libnss-myhostname
       - libnss-resolve
       - libnss-systemd
@@ -24,3 +25,6 @@ actions:
   - action: run
     chroot: true
     command: systemctl enable systemd-resolved
+
+  - action: overlay
+    source: files

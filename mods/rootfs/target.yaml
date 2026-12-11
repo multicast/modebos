@@ -1,41 +1,96 @@
-{{- $suite := or .suite "trixie" -}}
+{{- $suite := or .suite "testing" -}}
 {{- $version := or .version (now | date "20060102") -}}
+{{- $version_date := or .version_date $version -}}
 {{- $commit := or .commit "unknown" -}}
 
 architecture: {{ .architecture }}
 
 actions:
   - action: run
-    description: Create default user
+    description: Record modebos build metadata in os-release
     chroot: true
-    script: scripts/debian.sh
-
-  - action: overlay
-    description: Deploy files for default user
-    source: files
+    command: |
+      . /etc/os-release
+      prefix=""
+      suffix=""
+      if [ "{{ .reproducible }}" = "true" ]; then
+        prefix="Reproducible "
+        suffix="{{ $version }}T000000Z"
+      fi
+      printf 'MODEBOS_NAME="Modebos %s%s"\n' "$prefix" "$PRETTY_NAME" >> /etc/os-release
+      printf 'MODEBOS_VERSION="%s"\n' "{{ $version_date }}" >> /etc/os-release
+      if [ -n "$suffix" ]; then
+        printf 'MODEBOS_REPRODUCIBLE="%s"\n' "$suffix" >> /etc/os-release
+      fi
 
   - action: run
     description: Clean rootfs image
     chroot: true
     script: scripts/clean-image.sh
 
+{{- if ne .reproducible "true" }}
+
+  - action: run
+    description: Point APT at rolling upstream Debian sources
+    chroot: true
+    command: |
+      rm -f /etc/apt/sources.list
+      mkdir -p /etc/apt/sources.list.d
+      cat > /etc/apt/sources.list.d/debian.sources <<EOF
+      Types: deb
+      URIs: http://deb.debian.org/debian
+      Suites: {{ $suite }}
+      Components: main contrib non-free non-free-firmware
+      Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+      EOF
+
+{{- end }}
+
+  # The manifest is generated last, so the tree it describes is the packed tree:
+  # generating it before the source repoint recorded the snapshot-pinned source
+  # file that the packed image no longer has. The image supplies the package,
+  # system, xattr and disk-usage sections; the file listings are taken on the
+  # host by the assembly below, where the chroot's sidecars and mounts are gone.
+  - action: run
+    description: Collect manifest sections from the image
+    chroot: true
+    script: scripts/collect-manifest-info.sh
+
+  # Host-side, after the last chrooted action: inside the chroot /dev /proc /run
+  # /sys /tmp are mounts and /etc resolv.conf was rewritten at teardown, so the
+  # tree's own entries for them kept build time. Pin before the manifest so the
+  # inventory records what the packed tree has.
+  - action: run
+    description: Normalize timestamps to the build epoch
+    command: |
+      "$RECIPEDIR/scripts/normalize-timestamps.sh" "$ROOTDIR"
+
   - action: run
     description: Create rootfs manifest
-    chroot: true
-    script: scripts/generate-manifest.sh
-
-  - action: run
-    description: Copy manifest files to artifact dir
     command: |
-      base="{{ $suite }}-rootfs{{ if .mods }}-{{ .mods }}{{ end }}-{{ $version }}-{{ $commit }}"
+      base="{{ .artifact_base }}"
       cp "$ROOTDIR/env.txt" "$ARTIFACTDIR/${base}.env.txt"
-      cp "$ROOTDIR/manifest.txt" "$ARTIFACTDIR/${base}.manifest.txt"
       cp "$ROOTDIR/dpkg-selections.txt" "$ARTIFACTDIR/${base}.dpkg-selections.txt"
+      "$RECIPEDIR/scripts/assemble-manifest.sh" "$ROOTDIR" "$ARTIFACTDIR/${base}.manifest.txt"
 
+  # Host-side removal: in a chroot the engine writes resolv.conf and policy-rc.d
+  # and removes them afterwards, bumping the mtimes the manifest just recorded.
   - action: run
-    chroot: true
-    command: rm -f /manifest.txt /dpkg-selections.txt /env.txt
+    description: Remove manifest sidecar sources
+    command: |
+      test -n "$ROOTDIR"
+      rm -f "$ROOTDIR/manifest-info.txt" "$ROOTDIR/manifest-tail.txt" \
+            "$ROOTDIR/env.txt" "$ROOTDIR/dpkg-selections.txt"
+      # Removing them bumped the root directory's mtime.
+      test -z "$SOURCE_DATE_EPOCH" || touch -h -d "@$SOURCE_DATE_EPOCH" "$ROOTDIR"
 
-  - action: pack
-    file: {{ $suite }}-rootfs{{ if .mods }}-{{ .mods }}{{ end }}-{{ $version }}-{{ $commit }}.tar.gz
-    compression: gz
+  # A deterministic replacement for the engine's pack action, which tar-walks
+  # the tree in directory order and so produces a different archive each build.
+  # --xattrs forces PAX headers, which otherwise carry build-time atime/ctime;
+  # --mtime keeps the archive independent of the tree's mtimes.
+  - action: run
+    description: Pack root filesystem
+    command: |
+      tar cf "$ARTIFACTDIR/{{ .artifact_base }}.tar.gz" --xattrs --xattrs-include='*.*' \
+        --sort=name --mtime="@${SOURCE_DATE_EPOCH}" \
+        --pax-option=delete=atime,delete=ctime --gzip -C "$ROOTDIR" .

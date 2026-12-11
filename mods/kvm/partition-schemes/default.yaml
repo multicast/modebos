@@ -1,0 +1,49 @@
+{{- $suite := or .suite "testing" -}}
+{{- $version := or .version (now | date "20060102") -}}
+{{- $commit := or .commit "unknown" -}}
+{{- $architecture := or .architecture "amd64" -}}
+{{- $ns := "6f1d9a3c-7b2e-5c84-9e61-2a4d8f0b3c57" -}}
+{{- $variant := printf "%s-%s" $suite $architecture -}}
+# Fixed namespace for the deterministic UUIDs below; changing it changes every
+# published image's disk, partition and filesystem identifiers.
+
+architecture: {{ .architecture }}
+
+actions:
+  - action: image-partition
+    description: "Creating partitions..."
+    imagename: {{ .suite }}-{{ .version }}-{{ .commit }}.img
+    imagesize: 6G
+    partitiontype: gpt
+    diskid: {{ uuid5 $ns (printf "%s-disk" $variant) }}
+    mountpoints:
+      - mountpoint: /
+        partition: root
+      - mountpoint: /var/log
+        partition: varlog
+      - mountpoint: /boot/efi
+        partition: efi
+        # The engine writes only mountpoint options into fstab and only
+        # partition flags into the GPT, so each field must sit on its own side.
+        options: [x-systemd.automount]
+    partitions:
+      - name: efi
+        fs: vfat
+        partuuid: {{ uuid5 $ns (printf "%s-efi-part" $variant) }}
+        # vfat volume IDs are 32-bit, so this one is a truncated UUID.
+        fsuuid: {{ upper (trunc 8 (replace "-" "" (uuid5 $ns (printf "%s-efi-fs" $variant)))) }}
+        start: 0%
+        end: 256MB
+        flags: [boot]
+      - name: varlog
+        fs: ext4
+        partuuid: {{ uuid5 $ns (printf "%s-varlog-part" $variant) }}
+        fsuuid: {{ uuid5 $ns (printf "%s-varlog-fs" $variant) }}
+        start: 256MB
+        end: 1024MB
+      - name: root
+        fs: btrfs
+        partuuid: {{ uuid5 $ns (printf "%s-root-part" $variant) }}
+        fsuuid: {{ uuid5 $ns (printf "%s-root-fs" $variant) }}
+        start: 1024MB
+        end: 100%

@@ -1,62 +1,38 @@
-{{- $suite := or .suite "trixie" -}}
+{{- $suite := or .suite "testing" -}}
 {{- $version := or .version (now | date "20060102") -}}
 {{- $commit := or .commit "unknown" -}}
 {{- $architecture := or .architecture "amd64" -}}
+{{- $partition_scheme := or .partition_scheme "default" -}}
 
 architecture: {{ .architecture }}
 
 actions:
-  - action: image-partition
-    description: "Creating partitions..."
-    imagename: {{ $suite }}-{{ $version }}-{{ $commit }}.img
-    imagesize: 4G
-    partitiontype: gpt
-    mountpoints:
-      - mountpoint: /
-        partition: root
-      - mountpoint: /var/log
-        partition: varlog
-      - mountpoint: /boot/efi
-        partition: efi
-        flags: [boot]
-    partitions:
-      - name: varlog
-        fs: ext4
-        start: 256MB
-        end: 1024MB
-      - name: root
-        fs: btrfs
-        start: 1024MB
-        end: 100%
-      - name: efi
-        fs: vfat
-        start: 0%
-        end: 256MB
-        options: [x-systemd.automount]
+  - action: recipe
+    description: "Including partition scheme recipe"
+    recipe: partition-schemes/{{ $partition_scheme }}.yaml
+    variables:
+      suite: {{ $suite }}
+      version: {{ $version }}
+      commit: {{ $commit }}
+      architecture: {{ $architecture }}
 
   - action: filesystem-deploy
+
+  # The engine writes a partition's fsuuid into /etc/fstab verbatim. A vfat
+  # serial is 32-bit (8 hex digits, enforced by mkfs.vfat and the engine's
+  # validation) while blkid and mount spell it XXXX-XXXX, so the generated entry
+  # would not resolve. Rewrite just that line; the identifier stays deterministic.
+  - action: run
+    description: Spell the vfat UUID the way mount expects it
+    chroot: true
+    command: |
+      sed -i -E 's#^UUID=([0-9a-fA-F]{4})([0-9a-fA-F]{4})([[:space:]]+/boot/efi)#UUID=\1-\2\3#' /etc/fstab
 
   - action: apt
     packages:
       - grub-efi
       - linux-image-amd64
       - btrfs-progs
-
-  - action: run
-    description: "Creating manifest..."
-    chroot: true
-    script: scripts/generate-manifest.sh
-
-  - action: run
-    description: Copy manifest and dpkg selections to artifact dir
-    command: |
-      base="{{ $suite }}-kvm{{ if .mods }}-{{ .mods }}{{ end }}-{{ $version }}-{{ $commit }}"
-      cp "$IMAGEMNTDIR/manifest.txt" "$ARTIFACTDIR/${base}.manifest.txt"
-      cp "$IMAGEMNTDIR/dpkg-selections.txt" "$ARTIFACTDIR/${base}.dpkg-selections.txt"
-
-  - action: run
-    chroot: true
-    command: rm -f /manifest.txt /dpkg-selections.txt /env.txt
 
   - action: run
     chroot: true
@@ -73,16 +49,61 @@ actions:
     chroot: true
     command: update-grub
 
+  # The cleanup, the normalization and the manifest are the root filesystem's,
+  # not copies: target-stage installs run after the root filesystem was packed,
+  # so the disk image must repeat the same removals and the same epoch pinning,
+  # and a second copy of a determinism script would drift from the first.
   - action: run
     description: Clean image
     chroot: true
-    script: scripts/clean-image.sh
+    script: ../rootfs/scripts/clean-image.sh
+
+  # The manifest describes the tree that is converted to qcow2: the image
+  # supplies the package, system, xattr and disk-usage sections, and the file
+  # listings are taken on the host after the pin below, where the chroot's
+  # resolv.conf, policy-rc.d and mounts are gone and every mtime is the tree's.
+  - action: run
+    description: Collect manifest sections from the image
+    chroot: true
+    script: ../rootfs/scripts/collect-manifest-info.sh
+
+  # Host-side, after the last chrooted action (the one above): inside the chroot
+  # /dev /proc /run /sys /tmp are mounts and /etc resolv.conf was rewritten at
+  # teardown, so the tree's own entries for them kept build time. Once nothing
+  # is mounted over them the whole image, including the filesystems the disk
+  # target mounts inside it, is reachable and pinned.
+  - action: run
+    description: Normalize timestamps to the build epoch
+    command: |
+      "$RECIPEDIR/../rootfs/scripts/normalize-timestamps.sh" "$IMAGEMNTDIR"
+
+  # The mountpoint directories' own entries on the root filesystem stay hidden
+  # behind the child mounts, so they need this second mount of the root device.
+  - action: run
+    description: Pin timestamps hidden by the mounts
+    script: scripts/pin-hidden-timestamps.sh
+
+  - action: run
+    description: Create image manifest
+    command: |
+      base="{{ .artifact_base }}"
+      cp "$IMAGEMNTDIR/dpkg-selections.txt" "$ARTIFACTDIR/${base}.dpkg-selections.txt"
+      "$RECIPEDIR/../rootfs/scripts/assemble-manifest.sh" "$IMAGEMNTDIR" "$ARTIFACTDIR/${base}.manifest.txt"
+
+  - action: run
+    description: Remove manifest sidecar sources
+    command: |
+      test -n "$IMAGEMNTDIR"
+      rm -f "$IMAGEMNTDIR/manifest-info.txt" "$IMAGEMNTDIR/manifest-tail.txt" \
+            "$IMAGEMNTDIR/env.txt" "$IMAGEMNTDIR/dpkg-selections.txt"
+      # Removing them bumped the root directory's mtime.
+      test -z "$SOURCE_DATE_EPOCH" || touch -h -d "@$SOURCE_DATE_EPOCH" "$IMAGEMNTDIR"
 
   - action: run
     description: Convert image to qcow2
     postprocess: true
-    command: qemu-img convert -f raw -O qcow2 -c -o cluster_size=256k ${ARTIFACTDIR}/{{ $suite }}-{{ $version }}-{{ $commit }}.img ${ARTIFACTDIR}/{{ $suite }}-kvm{{ if .mods }}-{{ .mods }}{{ end }}-{{ $version }}-{{ $commit }}.qcow2
+    command: qemu-img convert -f raw -O qcow2 -c -o cluster_size=256k ${ARTIFACTDIR}/{{ $suite }}-{{ $version }}-{{ $commit }}.img ${ARTIFACTDIR}/{{ .artifact_base }}.qcow2
 
   - action: run
     postprocess: true
-    command: mv ${ARTIFACTDIR}/{{ $suite }}-{{ $version }}-{{ $commit }}.img ${ARTIFACTDIR}/{{ $suite }}-kvm{{ if .mods }}-{{ .mods }}{{ end }}-{{ $version }}-{{ $commit }}.raw
+    command: mv ${ARTIFACTDIR}/{{ $suite }}-{{ $version }}-{{ $commit }}.img ${ARTIFACTDIR}/{{ .artifact_base }}.raw
